@@ -1,0 +1,1237 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>MH PDF Reader</title>
+  <link rel="apple-touch-icon" href="icon.png" />
+  <link rel="icon" type="image/png" href="icon.png" />
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- PDF.js via cdnjs -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <!-- Google Fonts: Noto Sans TC -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg-color: #0b0c10;
+      --surface-color: rgba(22, 24, 31, 0.88);
+      --border-color: rgba(255, 255, 255, 0.08);
+      --accent-color: #38bdf8;
+      --safe-top: env(safe-area-inset-top, 0px);
+      --safe-bottom: env(safe-area-inset-bottom, 0px);
+      --safe-left: env(safe-area-inset-left, 0px);
+      --safe-right: env(safe-area-inset-right, 0px);
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background-color: var(--bg-color);
+      color: #f3f4f6;
+      font-family: 'Noto Sans TC', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      overscroll-behavior-y: none;
+    }
+
+    /* 隱藏捲軸但保持可捲動（沉浸模式） */
+    body.hide-scrollbar::-webkit-scrollbar {
+      width: 6px;
+    }
+    body.hide-scrollbar::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    body.hide-scrollbar::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.15);
+      border-radius: 9999px;
+    }
+    body.hide-scrollbar::-webkit-scrollbar-thumb:hover {
+      background: rgba(255, 255, 255, 0.3);
+    }
+
+    /* 自訂 Range Slider */
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      background: rgba(255, 255, 255, 0.18);
+      height: 4px;
+      border-radius: 9999px;
+      outline: none;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: var(--accent-color);
+      cursor: pointer;
+      box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.25);
+      transition: transform 0.15s ease;
+    }
+    input[type="range"]::-webkit-slider-thumb:active {
+      transform: scale(1.2);
+    }
+    input[type="range"]::-moz-range-thumb {
+      width: 16px;
+      height: 16px;
+      border: none;
+      border-radius: 50%;
+      background: var(--accent-color);
+      cursor: pointer;
+      box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.25);
+    }
+
+    /* 工具列毛玻璃與自動隱藏過渡 */
+    .glass-bar {
+      background: var(--surface-color);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border-color: var(--border-color);
+      transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.24s ease;
+    }
+
+    .top-bar-hidden {
+      transform: translateY(-100%);
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .bottom-bar-hidden {
+      transform: translateY(100%);
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    /* 切片容器與畫布確保零縫隙 */
+    .pdf-page-container {
+      width: 100%;
+      position: relative;
+      background-color: #14161c;
+      line-height: 0;
+      font-size: 0;
+    }
+
+    .pdf-tile {
+      width: 100%;
+      position: relative;
+      overflow: hidden;
+      background-color: #14161c;
+      line-height: 0;
+      font-size: 0;
+    }
+
+    .pdf-tile canvas {
+      display: block;
+      width: 100% !important;
+      height: 100% !important;
+      border: none;
+      margin: 0;
+      padding: 0;
+    }
+
+    .pdf-tile.tile-loading::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.035) 50%, transparent 100%);
+      background-size: 200% 100%;
+      animation: shimmer 1.4s infinite linear;
+      pointer-events: none;
+    }
+
+    @keyframes shimmer {
+      0% { background-position: -200% 0; }
+      100% { background-position: 200% 0; }
+    }
+
+    /* 拖曳上傳區發光效果 */
+    .drop-active {
+      border-color: var(--accent-color) !important;
+      background-color: rgba(56, 189, 248, 0.08) !important;
+      transform: scale(1.01);
+    }
+
+    /* 安全區域內距 */
+    .pt-safe { padding-top: var(--safe-top); }
+    .pb-safe { padding-bottom: var(--safe-bottom); }
+    .px-safe {
+      padding-left: max(1rem, var(--safe-left));
+      padding-right: max(1rem, var(--safe-right));
+    }
+
+    /* 提示訊息 Toast */
+    #toast {
+      transition: opacity 0.25s ease, transform 0.25s ease;
+    }
+    .toast-hidden {
+      opacity: 0;
+      transform: translate(-50%, 16px);
+      pointer-events: none;
+    }
+    .toast-visible {
+      opacity: 1;
+      transform: translate(-50%, 0);
+      pointer-events: auto;
+    }
+  </style>
+</head>
+<body class="hide-scrollbar min-h-screen flex flex-col selection:bg-sky-500/30 selection:text-sky-200">
+
+  <!-- 隱藏的檔案選擇器（針對 iOS Safari 相容性，保留於 DOM 中） -->
+  <input
+    type="file"
+    id="file-input"
+    accept="application/pdf,.pdf"
+    class="hidden"
+  />
+
+  <!-- ==================== 歡迎 / 匯入畫面 ==================== -->
+  <main id="welcome-screen" class="flex-1 flex flex-col items-center justify-center p-6 pt-safe pb-safe min-h-screen relative overflow-hidden">
+    <!-- 背景微光裝飾 -->
+    <div class="pointer-events-none absolute -top-32 -left-32 w-80 h-80 bg-sky-500/10 rounded-full blur-3xl"></div>
+    <div class="pointer-events-none absolute -bottom-32 -right-32 w-80 h-80 bg-indigo-500/10 rounded-full blur-3xl"></div>
+
+    <div class="w-full max-w-lg z-10 flex flex-col items-center text-center">
+      <!-- 圖示 -->
+      <div class="w-16 h-16 mb-5 rounded-2xl bg-gradient-to-br from-sky-400 to-blue-600 flex items-center justify-center shadow-lg shadow-sky-500/20">
+        <svg class="w-8 h-8 text-white" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
+        </svg>
+      </div>
+
+      <h1 class="text-2xl sm:text-3xl font-bold tracking-tight text-white mb-2">
+        條漫 PDF 閱讀器
+      </h1>
+      <p class="text-sm sm:text-base text-gray-400 mb-8 max-w-md leading-relaxed">
+        專為<span class="text-sky-400 font-medium">單頁超長條漫 PDF</span> 最佳化。<br />
+        自動垂直切片渲染與懶載入，完全於本機離線解析，絕不上傳檔案。
+      </p>
+
+      <!-- 拖曳 / 點擊上傳區 -->
+      <div
+        id="drop-zone"
+        role="button"
+        tabindex="0"
+        class="w-full rounded-2xl border-2 border-dashed border-white/15 bg-white/[0.03] hover:bg-white/[0.05] hover:border-sky-400/60 transition-all duration-200 p-8 sm:p-10 cursor-pointer flex flex-col items-center justify-center group"
+      >
+        <div class="w-12 h-12 rounded-xl bg-white/5 group-hover:bg-sky-500/15 flex items-center justify-center mb-4 transition-colors">
+          <svg class="w-6 h-6 text-gray-300 group-hover:text-sky-400 transition-colors" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
+          </svg>
+        </div>
+        <p class="text-base font-medium text-gray-200 mb-1">點擊選擇 PDF 檔案，或拖曳至此</p>
+        <p class="text-xs text-gray-500">支援單頁數萬像素超長條漫・iPhone Safari 安全渲染</p>
+      </div>
+
+      <!-- 特色標籤 -->
+      <div class="mt-8 grid grid-cols-3 gap-3 w-full text-xs text-gray-400">
+        <div class="rounded-xl bg-white/[0.03] border border-white/5 py-3 px-2">
+          <div class="text-sky-400 font-semibold mb-0.5">垂直切片</div>
+          <div>防手機記憶體崩潰</div>
+        </div>
+        <div class="rounded-xl bg-white/[0.03] border border-white/5 py-3 px-2">
+          <div class="text-sky-400 font-semibold mb-0.5">自動記憶</div>
+          <div>續讀上次瀏覽進度</div>
+        </div>
+        <div class="rounded-xl bg-white/[0.03] border border-white/5 py-3 px-2">
+          <div class="text-sky-400 font-semibold mb-0.5">100% 本機</div>
+          <div>隱私安全不離線</div>
+        </div>
+      </div>
+
+      <!-- 錯誤提示 -->
+      <div id="welcome-error" class="hidden mt-5 w-full rounded-xl bg-red-500/10 border border-red-500/30 text-red-300 text-sm p-3.5 text-left"></div>
+    </div>
+  </main>
+
+  <!-- ==================== 閱讀器主體 ==================== -->
+  <div id="reader-screen" class="hidden min-h-screen flex flex-col relative">
+
+    <!-- 頂部工具列 -->
+    <header id="top-bar" class="glass-bar fixed top-0 left-0 right-0 z-40 border-b pt-safe">
+      <div class="px-safe h-14 flex items-center justify-between gap-3">
+        <!-- 返回 / 開啟新檔 -->
+        <div class="flex items-center gap-1.5 min-w-0">
+          <button
+            id="btn-home"
+            type="button"
+            title="返回首頁"
+            class="p-2.5 -ml-1 rounded-xl text-gray-300 hover:text-white hover:bg-white/10 active:scale-95 transition"
+          >
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7" />
+            </svg>
+          </button>
+          <button
+            id="btn-open-new"
+            type="button"
+            title="開啟新檔案"
+            class="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-gray-200 bg-white/10 hover:bg-white/15 active:scale-95 transition"
+          >
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
+            </svg>
+            開啟
+          </button>
+          <div id="doc-title" class="text-sm font-medium text-gray-100 truncate ml-1">未命名檔案.pdf</div>
+        </div>
+
+        <!-- 右側設定按鈕 -->
+        <div class="flex items-center gap-1 shrink-0">
+          <button
+            id="btn-settings"
+            type="button"
+            title="閱讀設定"
+            class="p-2.5 rounded-xl text-gray-300 hover:text-white hover:bg-white/10 active:scale-95 transition"
+          >
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- 設定面板（下拉展開） -->
+      <div id="settings-panel" class="hidden border-t border-white/10 bg-[#12141a]/95 px-safe py-4">
+        <div class="max-w-xl mx-auto space-y-4">
+          <!-- 顯示寬度調整 -->
+          <div>
+            <div class="flex items-center justify-between text-xs text-gray-300 mb-2">
+              <span>閱讀寬度（適合螢幕比例）</span>
+              <span id="width-label" class="font-medium text-sky-400">100%</span>
+            </div>
+            <div class="flex items-center gap-3">
+              <span class="text-xs text-gray-500">50%</span>
+              <input id="width-slider" type="range" min="50" max="100" step="5" value="100" class="flex-1" />
+              <span class="text-xs text-gray-500">100%</span>
+            </div>
+          </div>
+
+          <!-- 畫質模式與頁面間距 -->
+          <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <!-- 畫質切換 -->
+            <div class="flex items-center gap-2">
+              <span class="text-xs text-gray-300">渲染畫質</span>
+              <div class="inline-flex rounded-lg bg-white/5 p-0.5 border border-white/10">
+                <button
+                  id="quality-standard"
+                  type="button"
+                  class="px-3 py-1.5 text-xs font-medium rounded-md transition"
+                >
+                  標準
+                </button>
+                <button
+                  id="quality-high"
+                  type="button"
+                  class="px-3 py-1.5 text-xs font-medium rounded-md transition"
+                >
+                  高畫質
+                </button>
+              </div>
+            </div>
+
+            <!-- 頁面間距開關 -->
+            <label class="flex items-center gap-2.5 cursor-pointer select-none">
+              <span class="text-xs text-gray-300">頁面間距</span>
+              <input id="gap-toggle" type="checkbox" class="sr-only peer" />
+              <div class="w-10 h-5 bg-white/15 rounded-full peer peer-checked:bg-sky-500 relative transition-colors">
+                <div class="w-4 h-4 bg-white rounded-full absolute top-0.5 left-0.5 transition-transform peer-checked:translate-x-5"></div>
+              </div>
+            </label>
+          </div>
+
+          <!-- 自動捲動速度 -->
+          <div class="pt-1 border-t border-white/5">
+            <div class="flex items-center justify-between text-xs text-gray-300 mb-2">
+              <span>自動捲動速度</span>
+              <span id="speed-label" class="font-medium text-sky-400">中速 (60 px/s)</span>
+            </div>
+            <input id="speed-slider" type="range" min="15" max="220" step="5" value="60" class="w-full" />
+          </div>
+
+          <!-- 切片資訊（除錯/透明度） -->
+          <div id="render-info" class="text-[11px] text-gray-500 pt-1 flex items-center justify-between">
+            <span>切片渲染引擎待命中</span>
+            <button id="btn-mobile-open" type="button" class="sm:hidden text-sky-400 underline">開啟其他 PDF</button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- PDF 載入中遮罩 -->
+    <div id="loading-overlay" class="hidden fixed inset-0 z-50 bg-[#0b0c10]/90 backdrop-blur-sm flex flex-col items-center justify-center p-6">
+      <div class="w-10 h-10 border-3 border-white/15 border-t-sky-400 rounded-full animate-spin mb-4" style="border-width: 3px;"></div>
+      <p id="loading-text" class="text-sm text-gray-200 font-medium">正在解析 PDF 結構...</p>
+      <p id="loading-subtext" class="text-xs text-gray-500 mt-1">超長單頁將自動進行垂直切片最佳化</p>
+    </div>
+
+    <!-- 閱讀內容容器（點擊中央切換工具列） -->
+    <div id="reader-viewport" class="flex-1 w-full flex justify-center bg-[#0b0c10]">
+      <div id="viewer-container" class="w-full flex flex-col items-center transition-[width,max-width] duration-150">
+        <!-- PDF 頁面與垂直切片會動態插入於此 -->
+      </div>
+    </div>
+
+    <!-- 底部工具列 -->
+    <footer id="bottom-bar" class="glass-bar fixed bottom-0 left-0 right-0 z-40 border-t pb-safe">
+      <div class="px-safe py-3 max-w-2xl mx-auto flex items-center gap-3">
+        <!-- 自動捲動播放/暫停按鈕 -->
+        <button
+          id="btn-autoscroll"
+          type="button"
+          title="自動捲動"
+          class="w-9 h-9 shrink-0 rounded-xl bg-white/10 hover:bg-white/15 active:scale-95 flex items-center justify-center text-gray-200 transition"
+        >
+          <svg id="icon-play" class="w-4 h-4 ml-0.5" fill="currentColor" viewBox="0 0 24 24">
+            <path d="M8 5v14l11-7z" />
+          </svg>
+          <svg id="icon-pause" class="w-4 h-4 hidden" fill="currentColor" viewBox="0 0 24 24">
+            <path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z" />
+          </svg>
+        </button>
+
+        <!-- 進度條 -->
+        <div class="flex-1 flex flex-col gap-1">
+          <input id="progress-slider" type="range" min="0" max="1000" value="0" class="w-full" />
+          <div class="flex items-center justify-between text-[11px] text-gray-400 px-0.5">
+            <span id="page-indicator">第 1 / 1 頁</span>
+            <span id="percent-indicator">0%</span>
+          </div>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <!-- 提示訊息 Toast -->
+  <div
+    id="toast"
+    class="toast-hidden fixed bottom-24 left-1/2 z-50 px-4 py-2.5 rounded-full bg-gray-900/95 border border-white/15 text-xs sm:text-sm text-gray-100 shadow-2xl whitespace-nowrap flex items-center gap-2"
+  >
+    <span class="w-2 h-2 rounded-full bg-sky-400"></span>
+    <span id="toast-message">訊息</span>
+  </div>
+
+  <script>
+    // =========================================================================
+    // 1. 初始化 PDF.js Worker 與全域狀態
+    // =========================================================================
+    if (window.pdfjsLib) {
+      pdfjsLib.GlobalWorkerOptions.workerSrc =
+        'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    }
+
+    const STORAGE_KEY_SETTINGS = 'webtoon_pdf_reader_settings_v1';
+    const STORAGE_KEY_PROGRESS_PREFIX = 'webtoon_pdf_progress_v1_';
+
+    // 偵測是否為行動裝置（iOS Safari 等），調整切片安全上限
+    const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+    // 單一 Canvas 的最大高度與最大像素面積（防止 iOS Safari 超過 ~16.7MP 上限而白屏或崩潰）
+    const MAX_TILE_CSS_HEIGHT = isMobile ? 2048 : 3072;
+    const MAX_CANVAS_AREA = isMobile ? 12 * 1024 * 1024 : 24 * 1024 * 1024;
+
+    const state = {
+      pdfDoc: null,
+      fileName: '',
+      numPages: 0,
+      pagesInfo: [], // [{ pageNum, widthPt, heightPt, aspectRatio, containerEl }]
+      tiles: [],     // 所有垂直切片的資料與 DOM 參照
+      observer: null,
+      toolbarsVisible: true,
+      settingsOpen: false,
+      isAutoScrolling: false,
+      autoScrollRaf: null,
+      lastFrameTime: 0,
+      scrollAccumulator: 0,
+      isRestoringProgress: false,
+      saveProgressTimer: null,
+      resizeTimer: null,
+      renderGeneration: 0, // 用於取消過期的渲染佇列
+      settings: {
+        widthPercent: isMobile ? 100 : 80,
+        gap: false,
+        quality: 'standard', // 'standard' | 'high'
+        scrollSpeed: 60,     // px/sec
+      },
+    };
+
+    // DOM 參照
+    const els = {
+      fileInput: document.getElementById('file-input'),
+      welcomeScreen: document.getElementById('welcome-screen'),
+      dropZone: document.getElementById('drop-zone'),
+      welcomeError: document.getElementById('welcome-error'),
+      readerScreen: document.getElementById('reader-screen'),
+      topBar: document.getElementById('top-bar'),
+      bottomBar: document.getElementById('bottom-bar'),
+      btnHome: document.getElementById('btn-home'),
+      btnOpenNew: document.getElementById('btn-open-new'),
+      btnMobileOpen: document.getElementById('btn-mobile-open'),
+      docTitle: document.getElementById('doc-title'),
+      btnSettings: document.getElementById('btn-settings'),
+      settingsPanel: document.getElementById('settings-panel'),
+      widthSlider: document.getElementById('width-slider'),
+      widthLabel: document.getElementById('width-label'),
+      qualityStandard: document.getElementById('quality-standard'),
+      qualityHigh: document.getElementById('quality-high'),
+      gapToggle: document.getElementById('gap-toggle'),
+      speedSlider: document.getElementById('speed-slider'),
+      speedLabel: document.getElementById('speed-label'),
+      renderInfo: document.getElementById('render-info'),
+      loadingOverlay: document.getElementById('loading-overlay'),
+      loadingText: document.getElementById('loading-text'),
+      loadingSubtext: document.getElementById('loading-subtext'),
+      readerViewport: document.getElementById('reader-viewport'),
+      viewerContainer: document.getElementById('viewer-container'),
+      btnAutoScroll: document.getElementById('btn-autoscroll'),
+      iconPlay: document.getElementById('icon-play'),
+      iconPause: document.getElementById('icon-pause'),
+      progressSlider: document.getElementById('progress-slider'),
+      pageIndicator: document.getElementById('page-indicator'),
+      percentIndicator: document.getElementById('percent-indicator'),
+      toast: document.getElementById('toast'),
+      toastMessage: document.getElementById('toast-message'),
+    };
+
+    // =========================================================================
+    // 2. 工具函式：Toast、設定讀寫、進度記憶
+    // =========================================================================
+    let toastTimer = null;
+    function showToast(message, duration = 2600) {
+      els.toastMessage.textContent = message;
+      els.toast.classList.remove('toast-hidden');
+      els.toast.classList.add('toast-visible');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        els.toast.classList.remove('toast-visible');
+        els.toast.classList.add('toast-hidden');
+      }, duration);
+    }
+
+    function loadSettings() {
+      try {
+        const saved = localStorage.getItem(STORAGE_KEY_SETTINGS);
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          state.settings = { ...state.settings, ...parsed };
+        }
+      } catch (e) {
+        console.warn('無法讀取設定:', e);
+      }
+      applySettingsToUI();
+    }
+
+    function saveSettings() {
+      try {
+        localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(state.settings));
+      } catch (e) {
+        console.warn('無法儲存設定:', e);
+      }
+    }
+
+    function applySettingsToUI() {
+      // 寬度
+      els.widthSlider.value = state.settings.widthPercent;
+      els.widthLabel.textContent = `${state.settings.widthPercent}%`;
+      if (isMobile) {
+        els.viewerContainer.style.width = `${state.settings.widthPercent}%`;
+        els.viewerContainer.style.maxWidth = '100%';
+      } else {
+        els.viewerContainer.style.width = `${state.settings.widthPercent}%`;
+        els.viewerContainer.style.maxWidth = '1400px';
+      }
+
+      // 頁面間距
+      els.gapToggle.checked = state.settings.gap;
+      els.viewerContainer.style.gap = state.settings.gap ? '12px' : '0px';
+
+      // 畫質按鈕樣式
+      const activeCls = ['bg-sky-500', 'text-white'];
+      const inactiveCls = ['text-gray-400', 'hover:text-white'];
+      if (state.settings.quality === 'high') {
+        els.qualityHigh.classList.add(...activeCls);
+        els.qualityHigh.classList.remove(...inactiveCls);
+        els.qualityStandard.classList.remove(...activeCls);
+        els.qualityStandard.classList.add(...inactiveCls);
+      } else {
+        els.qualityStandard.classList.add(...activeCls);
+        els.qualityStandard.classList.remove(...inactiveCls);
+        els.qualityHigh.classList.remove(...activeCls);
+        els.qualityHigh.classList.add(...inactiveCls);
+      }
+
+      // 捲動速度
+      els.speedSlider.value = state.settings.scrollSpeed;
+      let speedDesc = '中速';
+      if (state.settings.scrollSpeed < 40) speedDesc = '慢速';
+      else if (state.settings.scrollSpeed > 110) speedDesc = '快速';
+      els.speedLabel.textContent = `${speedDesc} (${state.settings.scrollSpeed} px/s)`;
+    }
+
+    function getProgressKey(fileName) {
+      return `${STORAGE_KEY_PROGRESS_PREFIX}${encodeURIComponent(fileName)}`;
+    }
+
+    function saveReadingProgress() {
+      if (!state.fileName || !state.pdfDoc || state.isRestoringProgress) return;
+      const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+      const ratio = maxScroll > 0 ? window.scrollY / maxScroll : 0;
+      const currentPage = getCurrentPageNumber();
+      try {
+        localStorage.setItem(
+          getProgressKey(state.fileName),
+          JSON.stringify({
+            ratio,
+            scrollY: window.scrollY,
+            page: currentPage,
+            updatedAt: Date.now(),
+          })
+        );
+      } catch (e) {
+        // 忽略 quota 錯誤
+      }
+    }
+
+    function restoreReadingProgress(fileName) {
+      try {
+        const raw = localStorage.getItem(getProgressKey(fileName));
+        if (!raw) return false;
+        const data = JSON.parse(raw);
+        if (!data || typeof data.ratio !== 'number' || data.ratio <= 0.01) return false;
+
+        state.isRestoringProgress = true;
+        // 等待版面高度穩定後捲動
+        requestAnimationFrame(() => {
+          setTimeout(() => {
+            const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+            const targetY = Math.round(data.ratio * maxScroll);
+            window.scrollTo({ top: targetY, behavior: 'instant' });
+            updateProgressUI();
+            const pct = Math.round(data.ratio * 100);
+            showToast(`已恢復上次閱讀進度（${pct}%）`, 3200);
+            setTimeout(() => {
+              state.isRestoringProgress = false;
+            }, 300);
+          }, 120);
+        });
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
+
+    function setLoading(show, text = '正在解析 PDF...', subtext = '') {
+      if (show) {
+        els.loadingText.textContent = text;
+        els.loadingSubtext.textContent = subtext;
+        els.loadingOverlay.classList.remove('hidden');
+      } else {
+        els.loadingOverlay.classList.add('hidden');
+      }
+    }
+
+    function showWelcomeError(msg) {
+      els.welcomeError.textContent = msg;
+      els.welcomeError.classList.remove('hidden');
+    }
+
+    // =========================================================================
+    // 3. PDF 載入與垂直切片排版核心
+    // =========================================================================
+    async function handleFileSelect(file) {
+      if (!file) return;
+      const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+      if (!isPdf) {
+        showWelcomeError('請選擇有效的 PDF 檔案（.pdf）。');
+        return;
+      }
+
+      els.welcomeError.classList.add('hidden');
+      stopAutoScroll();
+
+      // 切換到閱讀器畫面並顯示載入動畫
+      els.welcomeScreen.classList.add('hidden');
+      els.readerScreen.classList.remove('hidden');
+      setLoading(true, '正在讀取本機檔案...', file.name);
+
+      try {
+        // 清理前一次的文件與觀察器
+        cleanupReader();
+
+        const arrayBuffer = await file.arrayBuffer();
+        const loadingTask = pdfjsLib.getDocument({
+          data: arrayBuffer,
+          cMapUrl: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/cmaps/',
+          cMapPacked: true,
+        });
+
+        const pdfDoc = await loadingTask.promise;
+        state.pdfDoc = pdfDoc;
+        state.fileName = file.name;
+        state.numPages = pdfDoc.numPages;
+
+        els.docTitle.textContent = file.name;
+        document.title = `${file.name} - 條漫 PDF 閱讀器`;
+
+        setLoading(true, `正在計算頁面尺寸 (共 ${pdfDoc.numPages} 頁)...`, '自動偵測超長頁面並建立切片');
+
+        // 預先取得所有頁面的尺寸（以建立精準比例的佔位容器，避免捲動跳動）
+        const pagesInfo = [];
+        for (let i = 1; i <= pdfDoc.numPages; i++) {
+          const page = await pdfDoc.getPage(i);
+          const vp = page.getViewport({ scale: 1 });
+          pagesInfo.push({
+            pageNum: i,
+            widthPt: vp.width,
+            heightPt: vp.height,
+            aspectRatio: vp.height / vp.width,
+            pageObj: page,
+          });
+        }
+        state.pagesInfo = pagesInfo;
+
+        // 建立垂直切片 DOM 結構並啟動 IntersectionObserver
+        buildTiledLayout();
+        updateProgressUI();
+
+        // 嘗試恢復上次進度
+        const restored = restoreReadingProgress(file.name);
+        if (!restored) {
+          window.scrollTo({ top: 0, behavior: 'instant' });
+        }
+
+        // 顯示工具列
+        setToolbarsVisible(true);
+        setLoading(false);
+      } catch (err) {
+        console.error('PDF 載入失敗:', err);
+        setLoading(false);
+        els.readerScreen.classList.add('hidden');
+        els.welcomeScreen.classList.remove('hidden');
+        showWelcomeError(`無法開啟 PDF 檔案：${err.message || '檔案可能已損毀或受密碼保護'}`);
+      }
+    }
+
+    function cleanupReader() {
+      state.renderGeneration++;
+      if (state.observer) {
+        state.observer.disconnect();
+        state.observer = null;
+      }
+      // 釋放所有 Canvas 記憶體（對 iOS Safari 極為重要）
+      state.tiles.forEach((tile) => {
+        if (tile.canvas) {
+          tile.canvas.width = 0;
+          tile.canvas.height = 0;
+          tile.canvas.remove();
+          tile.canvas = null;
+        }
+        if (tile.renderTask) {
+          try { tile.renderTask.cancel(); } catch (e) {}
+          tile.renderTask = null;
+        }
+      });
+      state.tiles = [];
+      state.pagesInfo = [];
+      els.viewerContainer.innerHTML = '';
+      if (state.pdfDoc) {
+        try { state.pdfDoc.destroy(); } catch (e) {}
+        state.pdfDoc = null;
+      }
+    }
+
+    /**
+     * 根據目前容器寬度與每頁的寬高比，將每一頁（尤其是超長單頁）
+     * 切成多個垂直切片（Tiles），確保每塊 Canvas 都不會超過瀏覽器記憶體限制。
+     */
+    function buildTiledLayout() {
+      state.renderGeneration++;
+      if (state.observer) {
+        state.observer.disconnect();
+        state.observer = null;
+      }
+
+      // 釋放舊切片
+      state.tiles.forEach((tile) => {
+        if (tile.canvas) {
+          tile.canvas.width = 0;
+          tile.canvas.height = 0;
+        }
+        if (tile.renderTask) {
+          try { tile.renderTask.cancel(); } catch (e) {}
+        }
+      });
+      state.tiles = [];
+      els.viewerContainer.innerHTML = '';
+
+      // 取得當前閱讀容器的 CSS 寬度
+      const containerWidth = els.viewerContainer.getBoundingClientRect().width || window.innerWidth;
+      const dpr = getEffectiveDPR();
+
+      // 計算每個切片的最大 CSS 高度（同時考慮高度上限與 Canvas 面積上限）
+      const maxHeightByArea = Math.floor(MAX_CANVAS_AREA / (containerWidth * dpr * dpr));
+      const tileMaxCssHeight = Math.max(800, Math.min(MAX_TILE_CSS_HEIGHT, maxHeightByArea));
+
+      let totalTileCount = 0;
+      const fragment = document.createDocumentFragment();
+
+      state.pagesInfo.forEach((info) => {
+        const pageContainer = document.createElement('section');
+        pageContainer.className = 'pdf-page-container';
+        pageContainer.dataset.page = info.pageNum;
+
+        const scale = containerWidth / info.widthPt;
+        const pageCssHeight = info.heightPt * scale;
+        const numTiles = Math.max(1, Math.ceil(pageCssHeight / tileMaxCssHeight));
+
+        for (let t = 0; t < numTiles; t++) {
+          const offsetYCss = t * tileMaxCssHeight;
+          const tileCssHeight = Math.min(tileMaxCssHeight, pageCssHeight - offsetYCss);
+
+          const tileEl = document.createElement('div');
+          tileEl.className = 'pdf-tile';
+          // 使用固定高度以防止載入前後版面跳動（CLS 為 0）
+          tileEl.style.height = `${tileCssHeight}px`;
+
+          const tileData = {
+            id: `p${info.pageNum}_t${t}`,
+            pageNum: info.pageNum,
+            pageObj: info.pageObj,
+            widthPt: info.widthPt,
+            heightPt: info.heightPt,
+            offsetYCss,
+            tileCssHeight,
+            renderScale: scale,
+            containerWidth,
+            el: tileEl,
+            canvas: null,
+            renderTask: null,
+            rendered: false,
+            rendering: false,
+            generation: state.renderGeneration,
+          };
+
+          tileEl.dataset.tileIndex = state.tiles.length;
+          state.tiles.push(tileData);
+          pageContainer.appendChild(tileEl);
+          totalTileCount++;
+        }
+
+        info.containerEl = pageContainer;
+        fragment.appendChild(pageContainer);
+      });
+
+      els.viewerContainer.appendChild(fragment);
+      els.renderInfo.firstElementChild.textContent =
+        `共 ${state.numPages} 頁・已切分為 ${totalTileCount} 個安全區塊`;
+
+      // 建立 IntersectionObserver 懶載入與回收螢幕外的切片
+      // rootMargin 提前預載上下約 1200px，滑動時無縫銜接
+      state.observer = new IntersectionObserver(
+        (entries) => {
+          entries.forEach((entry) => {
+            const idx = Number(entry.target.dataset.tileIndex);
+            const tile = state.tiles[idx];
+            if (!tile) return;
+
+            if (entry.isIntersecting) {
+              if (!tile.rendered && !tile.rendering) {
+                renderTile(tile);
+              }
+            } else {
+              // 當切片遠離可視範圍時，回收 Canvas 記憶體（特別適用於超長 PDF）
+              const rect = entry.boundingClientRect;
+              const farDistance = window.innerHeight * 2.5;
+              if (rect.bottom < -farDistance || rect.top > window.innerHeight + farDistance) {
+                unloadTile(tile);
+              }
+            }
+          });
+        },
+        {
+          root: null,
+          rootMargin: '1200px 0px 1200px 0px',
+          threshold: 0,
+        }
+      );
+
+      state.tiles.forEach((tile) => state.observer.observe(tile.el));
+    }
+
+    function getEffectiveDPR() {
+      const deviceDpr = window.devicePixelRatio || 1;
+      if (state.settings.quality === 'high') {
+        return Math.min(deviceDpr, 2);
+      }
+      // 標準模式：平衡清晰度與記憶體
+      return isMobile ? Math.min(deviceDpr, 1.5) : Math.min(deviceDpr, 1.25);
+    }
+
+    /**
+     * 渲染單一垂直切片（使用 PDF.js viewport transform 平移 y 軸）
+     */
+    async function renderTile(tile) {
+      if (tile.rendering || tile.rendered || tile.generation !== state.renderGeneration) return;
+      tile.rendering = true;
+      tile.el.classList.add('tile-loading');
+
+      try {
+        const dpr = getEffectiveDPR();
+        const canvasWidth = Math.max(1, Math.floor(tile.containerWidth * dpr));
+        const canvasHeight = Math.max(1, Math.floor(tile.tileCssHeight * dpr));
+
+        const canvas = document.createElement('canvas');
+        canvas.width = canvasWidth;
+        canvas.height = canvasHeight;
+
+        const ctx = canvas.getContext('2d', { alpha: false });
+        // 先填滿深灰或白色底（漫畫通常為白底，這裡用深底防閃爍，PDF 內容會覆蓋）
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvasWidth, canvasHeight);
+
+        const viewport = tile.pageObj.getViewport({ scale: tile.renderScale * dpr });
+        const offsetYDevicePx = tile.offsetYCss * dpr;
+
+        const renderContext = {
+          canvasContext: ctx,
+          viewport: viewport,
+          // 核心：向上平移 offsetY，僅繪製此切片對應的區域
+          transform: [1, 0, 0, 1, 0, -offsetYDevicePx],
+        };
+
+        const renderTask = tile.pageObj.render(renderContext);
+        tile.renderTask = renderTask;
+
+        await renderTask.promise;
+
+        // 檢查在非同步渲染期間是否已經被切換或重新計算版面
+        if (tile.generation !== state.renderGeneration) {
+          canvas.width = 0;
+          canvas.height = 0;
+          return;
+        }
+
+        tile.el.innerHTML = '';
+        tile.el.appendChild(canvas);
+        tile.canvas = canvas;
+        tile.rendered = true;
+      } catch (err) {
+        if (err && err.name !== 'RenderingCancelledException') {
+          console.warn(`切片渲染失敗 (${tile.id}):`, err);
+        }
+      } finally {
+        tile.rendering = false;
+        tile.renderTask = null;
+        tile.el.classList.remove('tile-loading');
+      }
+    }
+
+    function unloadTile(tile) {
+      if (!tile.rendered && !tile.rendering) return;
+      if (tile.renderTask) {
+        try { tile.renderTask.cancel(); } catch (e) {}
+        tile.renderTask = null;
+      }
+      if (tile.canvas) {
+        // 設為 0x0 強制 iOS Safari 立即釋放圖形記憶體
+        tile.canvas.width = 0;
+        tile.canvas.height = 0;
+        tile.canvas.remove();
+        tile.canvas = null;
+      }
+      tile.rendered = false;
+      tile.rendering = false;
+      tile.el.innerHTML = '';
+    }
+
+    // 視窗尺寸或寬度改變時，保持目前閱讀比例並重建切片
+    function rebuildLayoutPreservingPosition() {
+      if (!state.pdfDoc) return;
+      const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+      const ratio = maxScroll > 0 ? window.scrollY / maxScroll : 0;
+
+      buildTiledLayout();
+
+      requestAnimationFrame(() => {
+        const newMaxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+        window.scrollTo({ top: Math.round(ratio * newMaxScroll), behavior: 'instant' });
+        updateProgressUI();
+      });
+    }
+
+    // =========================================================================
+    // 4. 工具列顯示控制、進度計算與自動捲動
+    // =========================================================================
+    function setToolbarsVisible(visible) {
+      state.toolbarsVisible = visible;
+      if (visible) {
+        els.topBar.classList.remove('top-bar-hidden');
+        els.bottomBar.classList.remove('bottom-bar-hidden');
+      } else {
+        els.topBar.classList.add('top-bar-hidden');
+        els.bottomBar.classList.add('bottom-bar-hidden');
+        // 隱藏工具列時順便收合設定面板
+        state.settingsOpen = false;
+        els.settingsPanel.classList.add('hidden');
+      }
+    }
+
+    function getCurrentPageNumber() {
+      if (!state.pagesInfo.length) return 1;
+      const probeY = window.scrollY + window.innerHeight * 0.3;
+      let current = 1;
+      for (let i = 0; i < state.pagesInfo.length; i++) {
+        const el = state.pagesInfo[i].containerEl;
+        if (!el) continue;
+        if (el.offsetTop <= probeY) {
+          current = state.pagesInfo[i].pageNum;
+        } else {
+          break;
+        }
+      }
+      return current;
+    }
+
+    function updateProgressUI() {
+      const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+      const ratio = maxScroll > 0 ? Math.min(1, Math.max(0, window.scrollY / maxScroll)) : 0;
+      els.progressSlider.value = Math.round(ratio * 1000);
+      els.percentIndicator.textContent = `${Math.round(ratio * 100)}%`;
+      els.pageIndicator.textContent = `第 ${getCurrentPageNumber()} / ${state.numPages || 1} 頁`;
+    }
+
+    function startAutoScroll() {
+      if (state.isAutoScrolling) return;
+      state.isAutoScrolling = true;
+      state.lastFrameTime = performance.now();
+      state.scrollAccumulator = 0;
+      els.iconPlay.classList.add('hidden');
+      els.iconPause.classList.remove('hidden');
+      els.btnAutoScroll.classList.add('bg-sky-500', 'text-white');
+      els.btnAutoScroll.classList.remove('bg-white/10', 'text-gray-200');
+      setToolbarsVisible(false);
+
+      const step = (now) => {
+        if (!state.isAutoScrolling) return;
+        const dt = (now - state.lastFrameTime) / 1000;
+        state.lastFrameTime = now;
+
+        state.scrollAccumulator += state.settings.scrollSpeed * dt;
+        if (state.scrollAccumulator >= 1) {
+          const move = Math.floor(state.scrollAccumulator);
+          state.scrollAccumulator -= move;
+          window.scrollBy(0, move);
+
+          // 到底自動停止
+          const maxScroll = document.documentElement.scrollHeight - window.innerHeight;
+          if (window.scrollY >= maxScroll - 2) {
+            stopAutoScroll();
+            showToast('已閱讀至底部');
+            return;
+          }
+        }
+        state.autoScrollRaf = requestAnimationFrame(step);
+      };
+      state.autoScrollRaf = requestAnimationFrame(step);
+    }
+
+    function stopAutoScroll() {
+      if (!state.isAutoScrolling) return;
+      state.isAutoScrolling = false;
+      if (state.autoScrollRaf) {
+        cancelAnimationFrame(state.autoScrollRaf);
+        state.autoScrollRaf = null;
+      }
+      els.iconPlay.classList.remove('hidden');
+      els.iconPause.classList.add('hidden');
+      els.btnAutoScroll.classList.remove('bg-sky-500', 'text-white');
+      els.btnAutoScroll.classList.add('bg-white/10', 'text-gray-200');
+    }
+
+    // =========================================================================
+    // 5. 事件綁定（拖曳、觸控、鍵盤、設定）
+    // =========================================================================
+    // 點擊上傳區
+    els.dropZone.addEventListener('click', () => els.fileInput.click());
+    els.dropZone.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        els.fileInput.click();
+      }
+    });
+
+    els.fileInput.addEventListener('change', (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (file) {
+        handleFileSelect(file);
+      }
+      // 重置 value，確保下次選擇同一檔案也會觸發 change
+      e.target.value = '';
+    });
+
+    // 拖曳上傳（全視窗皆支援拖放新檔案）
+    ['dragenter', 'dragover', 'dragleave', 'drop'].forEach((eventName) => {
+      window.addEventListener(eventName, (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+    });
+
+    els.dropZone.addEventListener('dragenter', () => els.dropZone.classList.add('drop-active'));
+    els.dropZone.addEventListener('dragover', () => els.dropZone.classList.add('drop-active'));
+    els.dropZone.addEventListener('dragleave', () => els.dropZone.classList.remove('drop-active'));
+    els.dropZone.addEventListener('drop', (e) => {
+      els.dropZone.classList.remove('drop-active');
+      const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (file) handleFileSelect(file);
+    });
+
+    // 閱讀器內也能直接拖放新 PDF
+    els.readerScreen.addEventListener('drop', (e) => {
+      const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (file) handleFileSelect(file);
+    });
+
+    // 返回首頁與開啟新檔
+    els.btnHome.addEventListener('click', () => {
+      stopAutoScroll();
+      saveReadingProgress();
+      cleanupReader();
+      state.fileName = '';
+      els.readerScreen.classList.add('hidden');
+      els.welcomeScreen.classList.remove('hidden');
+      document.title = '條漫 PDF 閱讀器';
+    });
+
+    els.btnOpenNew.addEventListener('click', () => els.fileInput.click());
+    els.btnMobileOpen.addEventListener('click', () => els.fileInput.click());
+
+    // 點擊畫面中央切換工具列
+    els.readerViewport.addEventListener('click', (e) => {
+      // 如果正在自動捲動，點擊先暫停並顯示工具列
+      if (state.isAutoScrolling) {
+        stopAutoScroll();
+        setToolbarsVisible(true);
+        return;
+      }
+      setToolbarsVisible(!state.toolbarsVisible);
+    });
+
+    // 設定面板開關
+    els.btnSettings.addEventListener('click', (e) => {
+      e.stopPropagation();
+      state.settingsOpen = !state.settingsOpen;
+      els.settingsPanel.classList.toggle('hidden', !state.settingsOpen);
+    });
+
+    // 寬度滑桿
+    els.widthSlider.addEventListener('input', (e) => {
+      state.settings.widthPercent = Number(e.target.value);
+      applySettingsToUI();
+      saveSettings();
+    });
+    els.widthSlider.addEventListener('change', () => {
+      rebuildLayoutPreservingPosition();
+    });
+
+    // 畫質切換
+    els.qualityStandard.addEventListener('click', () => {
+      if (state.settings.quality === 'standard') return;
+      state.settings.quality = 'standard';
+      applySettingsToUI();
+      saveSettings();
+      rebuildLayoutPreservingPosition();
+      showToast('已切換至標準畫質（省記憶體）');
+    });
+
+    els.qualityHigh.addEventListener('click', () => {
+      if (state.settings.quality === 'high') return;
+      state.settings.quality = 'high';
+      applySettingsToUI();
+      saveSettings();
+      rebuildLayoutPreservingPosition();
+      showToast('已切換至高畫質模式');
+    });
+
+    // 頁面間距切換
+    els.gapToggle.addEventListener('change', (e) => {
+      state.settings.gap = e.target.checked;
+      applySettingsToUI();
+      saveSettings();
+    });
+
+    // 自動捲動速度滑桿
+    els.speedSlider.addEventListener('input', (e) => {
+      state.settings.scrollSpeed = Number(e.target.value);
+      applySettingsToUI();
+      saveSettings();
+    });
+
+    // 自動捲動按鈕
+    els.btnAutoScroll.addEventListener('click', () => {
+      if (state.isAutoScrolling) {
+        stopAutoScroll();
+      } else {
+        startAutoScroll();
+      }
+    });
+
+    // 底部進度條拖曳跳轉
+    els.progressSlider.addEventListener('input', (e) => {
+      const ratio = Number(e.target.value) / 1000;
+      const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+      window.scrollTo({ top: Math.round(ratio * maxScroll), behavior: 'instant' });
+      els.percentIndicator.textContent = `${Math.round(ratio * 100)}%`;
+      els.pageIndicator.textContent = `第 ${getCurrentPageNumber()} / ${state.numPages || 1} 頁`;
+    });
+
+    // 捲動監聽：更新進度與節流儲存
+    window.addEventListener('scroll', () => {
+      if (!state.pdfDoc) return;
+      updateProgressUI();
+      clearTimeout(state.saveProgressTimer);
+      state.saveProgressTimer = setTimeout(saveReadingProgress, 350);
+    }, { passive: true });
+
+    // 離開頁面時儲存進度
+    window.addEventListener('beforeunload', () => saveReadingProgress());
+
+    // 視窗縮放（旋轉螢幕等）自動重算切片
+    window.addEventListener('resize', () => {
+      if (!state.pdfDoc) return;
+      clearTimeout(state.resizeTimer);
+      state.resizeTimer = setTimeout(() => {
+        const currentWidth = els.viewerContainer.getBoundingClientRect().width;
+        if (state.tiles.length && Math.abs(currentWidth - state.tiles[0].containerWidth) > 20) {
+          rebuildLayoutPreservingPosition();
+        }
+      }, 260);
+    });
+
+    // 鍵盤快捷鍵支援
+    window.addEventListener('keydown', (e) => {
+      if (!state.pdfDoc) return;
+      if (e.target.tagName === 'INPUT') return;
+
+      const step = Math.round(window.innerHeight * 0.78);
+      if (e.key === ' ' || e.key === 'ArrowDown' || e.key === 'PageDown') {
+        e.preventDefault();
+        window.scrollBy({ top: step, behavior: 'smooth' });
+      } else if (e.key === 'ArrowUp' || e.key === 'PageUp') {
+        e.preventDefault();
+        window.scrollBy({ top: -step, behavior: 'smooth' });
+      }
+    });
+
+    // 啟動時載入使用者設定
+    loadSettings();
+  </script>
+</body>
+</html>
