@@ -11,7 +11,7 @@
   <link rel="apple-touch-icon" sizes="180x180" href="icon.png">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
-  <meta name="apple-mobile-web-app-title" content="條漫閱讀器">
+  <meta name="apple-mobile-web-app-title" content="MH Reader">
   <!-- Android / 通用 PWA 主題色 -->
   <meta name="theme-color" content="#F5F0E6">
 
@@ -237,6 +237,23 @@
         </div>
         <p class="text-base font-medium text-gray-200 mb-1">點擊選擇 PDF 檔案，或拖曳至此</p>
         <p class="text-xs text-gray-500">支援單頁數萬像素超長條漫・iPhone Safari 安全渲染</p>
+      </div>
+
+      <!-- 最近閱讀清單（有紀錄時才會顯示） -->
+      <div id="recent-section" class="hidden mt-8 w-full text-left">
+        <div class="flex items-center justify-between mb-3 px-1">
+          <h2 class="text-sm font-medium text-gray-300">最近閱讀</h2>
+          <button
+            id="btn-clear-recent"
+            type="button"
+            class="text-xs text-gray-500 hover:text-red-400 transition"
+          >
+            清除紀錄
+          </button>
+        </div>
+        <div id="recent-list" class="space-y-2.5 max-h-64 overflow-y-auto pr-1">
+          <!-- 清單項目會由 JS 動態插入 -->
+        </div>
       </div>
 
       <!-- 特色標籤 -->
@@ -477,6 +494,9 @@
       welcomeScreen: document.getElementById('welcome-screen'),
       dropZone: document.getElementById('drop-zone'),
       welcomeError: document.getElementById('welcome-error'),
+      recentSection: document.getElementById('recent-section'),
+      recentList: document.getElementById('recent-list'),
+      btnClearRecent: document.getElementById('btn-clear-recent'),
       readerScreen: document.getElementById('reader-screen'),
       topBar: document.getElementById('top-bar'),
       bottomBar: document.getElementById('bottom-bar'),
@@ -510,7 +530,167 @@
     };
 
     // =========================================================================
-    // 2. 工具函式：Toast、設定讀寫、進度記憶
+    // 2. IndexedDB：本機暫存最近開啟的 PDF 檔案
+    // =========================================================================
+    const DB_NAME = 'WebtoonPDFReaderDB';
+    const DB_VERSION = 1;
+    const STORE_NAME = 'recent_pdfs';
+    const MAX_RECENT_FILES = 6; // 最多保留最近 6 本（避免佔用過多手機空間）
+
+    function openDB() {
+      return new Promise((resolve, reject) => {
+        const req = indexedDB.open(DB_NAME, DB_VERSION);
+        req.onupgradeneeded = (e) => {
+          const db = e.target.result;
+          if (!db.objectStoreNames.contains(STORE_NAME)) {
+            db.createObjectStore(STORE_NAME, { keyPath: 'fileName' });
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    async function saveRecentPDF(fileName, arrayBuffer) {
+      try {
+        const db = await openDB();
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const store = tx.objectStore(STORE_NAME);
+        store.put({
+          fileName,
+          data: arrayBuffer,
+          size: arrayBuffer.byteLength,
+          lastReadAt: Date.now(),
+        });
+        await new Promise((res, rej) => {
+          tx.oncomplete = res;
+          tx.onerror = rej;
+        });
+
+        // 超過上限時自動刪除最舊的檔案
+        const allItems = await getAllRecentPDFs();
+        if (allItems.length > MAX_RECENT_FILES) {
+          const txDel = db.transaction(STORE_NAME, 'readwrite');
+          const storeDel = txDel.objectStore(STORE_NAME);
+          allItems.slice(MAX_RECENT_FILES).forEach((item) => {
+            storeDel.delete(item.fileName);
+          });
+        }
+      } catch (e) {
+        console.warn('無法寫入 IndexedDB（可能為無痕模式或空間不足）:', e);
+      }
+    }
+
+    async function getAllRecentPDFs() {
+      try {
+        const db = await openDB();
+        return new Promise((resolve, reject) => {
+          const tx = db.transaction(STORE_NAME, 'readonly');
+          const req = tx.objectStore(STORE_NAME).getAll();
+          req.onsuccess = () => {
+            const list = req.result || [];
+            list.sort((a, b) => (b.lastReadAt || 0) - (a.lastReadAt || 0));
+            resolve(list);
+          };
+          req.onerror = () => reject(req.error);
+        });
+      } catch (e) {
+        return [];
+      }
+    }
+
+    async function deleteRecentPDF(fileName) {
+      const db = await openDB();
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).delete(fileName);
+    }
+
+    async function clearAllRecentPDFs() {
+      const db = await openDB();
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).clear();
+    }
+
+    function formatBytes(bytes) {
+      if (!bytes) return '0 MB';
+      const mb = bytes / (1024 * 1024);
+      return mb < 1 ? `${(bytes / 1024).toFixed(0)} KB` : `${mb.toFixed(1)} MB`;
+    }
+
+    async function renderRecentList() {
+      if (!els.recentSection || !els.recentList) return;
+
+      const items = await getAllRecentPDFs();
+      if (!items.length) {
+        els.recentSection.classList.add('hidden');
+        els.recentList.innerHTML = '';
+        return;
+      }
+
+      els.recentSection.classList.remove('hidden');
+      els.recentList.innerHTML = items.map((item) => {
+        let progressText = '尚未開始';
+        try {
+          const raw = localStorage.getItem(getProgressKey(item.fileName));
+          if (raw) {
+            const p = JSON.parse(raw);
+            if (typeof p.ratio === 'number') {
+              progressText = `進度 ${Math.round(p.ratio * 100)}%`;
+            }
+          }
+        } catch (e) {}
+
+        const safeName = item.fileName.replace(/"/g, '&quot;');
+        return `
+          <div class="group flex items-center justify-between gap-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 p-3 transition cursor-pointer" data-recent-open="${safeName}">
+            <div class="min-w-0 flex-1">
+              <div class="text-sm font-medium text-gray-100 truncate">${item.fileName}</div>
+              <div class="text-xs text-gray-400 mt-0.5 flex items-center gap-2">
+                <span class="text-sky-400">${progressText}</span>
+                <span>・</span>
+                <span>${formatBytes(item.size)}</span>
+              </div>
+            </div>
+            <button type="button" data-recent-del="${safeName}" title="移除此紀錄" class="p-2 rounded-lg text-gray-500 hover:text-red-400 hover:bg-white/10 transition">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+              </svg>
+            </button>
+          </div>
+        `;
+      }).join('');
+
+      // 綁定點擊快速打開
+      els.recentList.querySelectorAll('[data-recent-open]').forEach((card) => {
+        card.addEventListener('click', (e) => {
+          if (e.target.closest('[data-recent-del]')) return;
+          const fileName = card.getAttribute('data-recent-open');
+          const target = items.find((i) => i.fileName === fileName);
+          if (target && target.data) {
+            setLoading(true, '正在讀取本機紀錄...', target.fileName);
+            requestAnimationFrame(() => {
+              setTimeout(() => {
+                const cachedFile = new File([target.data], target.fileName, { type: 'application/pdf' });
+                handleFileSelect(cachedFile, true);
+              }, 30);
+            });
+          }
+        });
+      });
+
+      // 綁定單筆刪除按鈕
+      els.recentList.querySelectorAll('[data-recent-del]').forEach((btn) => {
+        btn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          const fileName = btn.getAttribute('data-recent-del');
+          await deleteRecentPDF(fileName);
+          renderRecentList();
+        });
+      });
+    }
+
+    // =========================================================================
+    // 3. 工具函式：Toast、設定讀寫、進度記憶
     // =========================================================================
     let toastTimer = null;
     function showToast(message, duration = 2600) {
@@ -652,9 +832,9 @@
     }
 
     // =========================================================================
-    // 3. PDF 載入與垂直切片排版核心
+    // 4. PDF 載入與垂直切片排版核心
     // =========================================================================
-    async function handleFileSelect(file) {
+    async function handleFileSelect(file, fromCache = false) {
       if (!file) return;
       const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
       if (!isPdf) {
@@ -676,6 +856,11 @@
         cleanupReader();
 
         const arrayBuffer = await file.arrayBuffer();
+        if (!fromCache) {
+          // 複製一份存入 IndexedDB，避免被 PDF.js worker 轉移 (detach)
+          saveRecentPDF(file.name, arrayBuffer.slice(0));
+        }
+
         const loadingTask = pdfjsLib.getDocument({
           data: arrayBuffer,
           cMapUrl: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/cmaps/',
@@ -843,7 +1028,6 @@
         `共 ${state.numPages} 頁・已切分為 ${totalTileCount} 個安全區塊`;
 
       // 建立 IntersectionObserver 懶載入與回收螢幕外的切片
-      // rootMargin 提前預載上下約 1200px，滑動時無縫銜接
       state.observer = new IntersectionObserver(
         (entries) => {
           entries.forEach((entry) => {
@@ -856,7 +1040,6 @@
                 renderTile(tile);
               }
             } else {
-              // 當切片遠離可視範圍時，回收 Canvas 記憶體（特別適用於超長 PDF）
               const rect = entry.boundingClientRect;
               const farDistance = window.innerHeight * 2.5;
               if (rect.bottom < -farDistance || rect.top > window.innerHeight + farDistance) {
@@ -880,13 +1063,9 @@
       if (state.settings.quality === 'high') {
         return Math.min(deviceDpr, 2);
       }
-      // 標準模式：平衡清晰度與記憶體
       return isMobile ? Math.min(deviceDpr, 1.5) : Math.min(deviceDpr, 1.25);
     }
 
-    /**
-     * 渲染單一垂直切片（使用 PDF.js viewport transform 平移 y 軸）
-     */
     async function renderTile(tile) {
       if (tile.rendering || tile.rendered || tile.generation !== state.renderGeneration) return;
       tile.rendering = true;
@@ -902,7 +1081,6 @@
         canvas.height = canvasHeight;
 
         const ctx = canvas.getContext('2d', { alpha: false });
-        // 先填滿白色底（漫畫通常為白底）
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, canvasWidth, canvasHeight);
 
@@ -912,7 +1090,6 @@
         const renderContext = {
           canvasContext: ctx,
           viewport: viewport,
-          // 核心：向上平移 offsetY，僅繪製此切片對應的區域
           transform: [1, 0, 0, 1, 0, -offsetYDevicePx],
         };
 
@@ -921,7 +1098,6 @@
 
         await renderTask.promise;
 
-        // 檢查在非同步渲染期間是否已經被切換或重新計算版面
         if (tile.generation !== state.renderGeneration) {
           canvas.width = 0;
           canvas.height = 0;
@@ -950,7 +1126,6 @@
         tile.renderTask = null;
       }
       if (tile.canvas) {
-        // 設為 0x0 強制 iOS Safari 立即釋放圖形記憶體
         tile.canvas.width = 0;
         tile.canvas.height = 0;
         tile.canvas.remove();
@@ -961,7 +1136,6 @@
       tile.el.innerHTML = '';
     }
 
-    // 視窗尺寸或寬度改變時，保持目前閱讀比例並重建切片
     function rebuildLayoutPreservingPosition() {
       if (!state.pdfDoc) return;
       const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
@@ -977,7 +1151,7 @@
     }
 
     // =========================================================================
-    // 4. 工具列顯示控制、進度計算與自動捲動
+    // 5. 工具列顯示控制、進度計算與自動捲動
     // =========================================================================
     function setToolbarsVisible(visible) {
       state.toolbarsVisible = visible;
@@ -987,7 +1161,6 @@
       } else {
         els.topBar.classList.add('top-bar-hidden');
         els.bottomBar.classList.add('bottom-bar-hidden');
-        // 隱藏工具列時順便收合設定面板
         state.settingsOpen = false;
         els.settingsPanel.classList.add('hidden');
       }
@@ -1039,7 +1212,6 @@
           state.scrollAccumulator -= move;
           window.scrollBy(0, move);
 
-          // 到底自動停止
           const maxScroll = document.documentElement.scrollHeight - window.innerHeight;
           if (window.scrollY >= maxScroll - 2) {
             stopAutoScroll();
@@ -1066,9 +1238,8 @@
     }
 
     // =========================================================================
-    // 5. 事件綁定（拖曳、觸控、鍵盤、設定）
+    // 6. 事件綁定（拖曳、觸控、鍵盤、設定）
     // =========================================================================
-    // 點擊上傳區
     els.dropZone.addEventListener('click', () => els.fileInput.click());
     els.dropZone.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
@@ -1082,14 +1253,12 @@
       const file = e.target.files && e.target.files[0];
       if (file) {
         setLoading(true, '正在讀取本機檔案...', file.name);
-        // 讓瀏覽器先有時間把 Loading 畫面畫出來，再開始吃重運算
         requestAnimationFrame(() => {
           setTimeout(() => {
             handleFileSelect(file);
           }, 30);
         });
       }
-      // 重置 value，確保下次選擇同一檔案也會觸發 change
       e.target.value = '';
     });
 
@@ -1110,13 +1279,12 @@
       if (file) handleFileSelect(file);
     });
 
-    // 閱讀器內也能直接拖放新 PDF
     els.readerScreen.addEventListener('drop', (e) => {
       const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
       if (file) handleFileSelect(file);
     });
 
-    // 返回首頁與開啟新檔
+    // 返回首頁並重新整理「最近閱讀」清單
     els.btnHome.addEventListener('click', () => {
       stopAutoScroll();
       saveReadingProgress();
@@ -1125,14 +1293,20 @@
       els.readerScreen.classList.add('hidden');
       els.welcomeScreen.classList.remove('hidden');
       document.title = '條漫 PDF 閱讀器';
+      renderRecentList();
     });
 
     els.btnOpenNew.addEventListener('click', () => els.fileInput.click());
     els.btnMobileOpen.addEventListener('click', () => els.fileInput.click());
 
+    els.btnClearRecent?.addEventListener('click', async () => {
+      await clearAllRecentPDFs();
+      renderRecentList();
+      showToast('已清除所有最近閱讀紀錄');
+    });
+
     // 點擊畫面中央切換工具列
-    els.readerViewport.addEventListener('click', (e) => {
-      // 如果正在自動捲動，點擊先暫停並顯示工具列
+    els.readerViewport.addEventListener('click', () => {
       if (state.isAutoScrolling) {
         stopAutoScroll();
         setToolbarsVisible(true);
@@ -1247,8 +1421,9 @@
       }
     });
 
-    // 啟動時載入使用者設定
+    // 啟動時載入使用者設定與最近閱讀清單
     loadSettings();
+    renderRecentList();
   </script>
 </body>
 </html>
