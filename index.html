@@ -3,9 +3,18 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>MH PDF Reader</title>
-  <link rel="apple-touch-icon" href="icon.png" />
-  <link rel="icon" type="image/png" href="icon.png" />
+  <title>條漫 PDF 閱讀器</title>
+
+  <!-- 網頁分頁圖示 (Favicon) -->
+  <link rel="icon" type="image/png" href="icon.png">
+  <!-- iOS 加入主畫面圖示 -->
+  <link rel="apple-touch-icon" sizes="180x180" href="icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="條漫閱讀器">
+  <!-- Android / 通用 PWA 主題色 -->
+  <meta name="theme-color" content="#F5F0E6">
+
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- PDF.js via cdnjs -->
@@ -338,12 +347,12 @@
               </div>
             </div>
 
-            <!-- 頁面間距開關 -->
+            <!-- 頁面間距開關（已修正滑塊滑動層級） -->
             <label class="flex items-center gap-2.5 cursor-pointer select-none">
               <span class="text-xs text-gray-300">頁面間距</span>
               <input id="gap-toggle" type="checkbox" class="sr-only peer" />
-              <div class="w-10 h-5 bg-white/15 rounded-full peer peer-checked:bg-sky-500 relative transition-colors">
-                <div class="w-4 h-4 bg-white rounded-full absolute top-0.5 left-0.5 transition-transform peer-checked:translate-x-5"></div>
+              <div class="w-10 h-5 bg-white/15 rounded-full peer-checked:bg-sky-500 relative transition-colors peer-checked:[&>div]:translate-x-5">
+                <div class="w-4 h-4 bg-white rounded-full absolute top-0.5 left-0.5 transition-transform"></div>
               </div>
             </label>
           </div>
@@ -365,13 +374,6 @@
         </div>
       </div>
     </header>
-
-    <!-- PDF 載入中遮罩 -->
-    <div id="loading-overlay" class="hidden fixed inset-0 z-50 bg-[#0b0c10]/90 backdrop-blur-sm flex flex-col items-center justify-center p-6">
-      <div class="w-10 h-10 border-3 border-white/15 border-t-sky-400 rounded-full animate-spin mb-4" style="border-width: 3px;"></div>
-      <p id="loading-text" class="text-sm text-gray-200 font-medium">正在解析 PDF 結構...</p>
-      <p id="loading-subtext" class="text-xs text-gray-500 mt-1">超長單頁將自動進行垂直切片最佳化</p>
-    </div>
 
     <!-- 閱讀內容容器（點擊中央切換工具列） -->
     <div id="reader-viewport" class="flex-1 w-full flex justify-center bg-[#0b0c10]">
@@ -408,6 +410,13 @@
         </div>
       </div>
     </footer>
+  </div>
+
+  <!-- PDF 載入中遮罩（移至最外層，首頁與閱讀器皆可即時顯示） -->
+  <div id="loading-overlay" class="hidden fixed inset-0 z-50 bg-[#0b0c10]/90 backdrop-blur-sm flex flex-col items-center justify-center p-6">
+    <div class="w-10 h-10 border-white/15 border-t-sky-400 rounded-full animate-spin mb-4" style="border-width: 3px;"></div>
+    <p id="loading-text" class="text-sm text-gray-200 font-medium">正在解析 PDF 結構...</p>
+    <p id="loading-subtext" class="text-xs text-gray-500 mt-1">超長單頁將自動進行垂直切片最佳化</p>
   </div>
 
   <!-- 提示訊息 Toast -->
@@ -649,17 +658,18 @@
       if (!file) return;
       const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
       if (!isPdf) {
+        setLoading(false);
         showWelcomeError('請選擇有效的 PDF 檔案（.pdf）。');
         return;
       }
 
       els.welcomeError.classList.add('hidden');
       stopAutoScroll();
+      setLoading(true, '正在讀取本機檔案...', file.name);
 
-      // 切換到閱讀器畫面並顯示載入動畫
+      // 切換到閱讀器畫面
       els.welcomeScreen.classList.add('hidden');
       els.readerScreen.classList.remove('hidden');
-      setLoading(true, '正在讀取本機檔案...', file.name);
 
       try {
         // 清理前一次的文件與觀察器
@@ -892,7 +902,7 @@
         canvas.height = canvasHeight;
 
         const ctx = canvas.getContext('2d', { alpha: false });
-        // 先填滿深灰或白色底（漫畫通常為白底，這裡用深底防閃爍，PDF 內容會覆蓋）
+        // 先填滿白色底（漫畫通常為白底）
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, canvasWidth, canvasHeight);
 
@@ -1067,10 +1077,17 @@
       }
     });
 
+    // 選完檔案立刻顯示 Loading，不等 arrayBuffer
     els.fileInput.addEventListener('change', (e) => {
       const file = e.target.files && e.target.files[0];
       if (file) {
-        handleFileSelect(file);
+        setLoading(true, '正在讀取本機檔案...', file.name);
+        // 讓瀏覽器先有時間把 Loading 畫面畫出來，再開始吃重運算
+        requestAnimationFrame(() => {
+          setTimeout(() => {
+            handleFileSelect(file);
+          }, 30);
+        });
       }
       // 重置 value，確保下次選擇同一檔案也會觸發 change
       e.target.value = '';
