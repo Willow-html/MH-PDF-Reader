@@ -216,7 +216,7 @@
       </div>
 
       <h1 class="text-2xl sm:text-3xl font-bold tracking-tight text-white mb-2">
-        條漫 PDF 閱讀器
+        Webtoon PDF Reader
       </h1>
       <p class="text-sm sm:text-base text-gray-400 mb-8 max-w-md leading-relaxed">
         專為<span class="text-sky-400 font-medium">單頁超長條漫 PDF</span> 最佳化。<br />
@@ -271,6 +271,15 @@
           <div>隱私安全不離線</div>
         </div>
       </div>
+
+      <!-- 一鍵清空暫存與紀錄按鈕 -->
+      <button
+        id="btn-reset-all"
+        type="button"
+        class="mt-6 w-full py-2.5 rounded-xl bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-red-400 text-xs font-medium transition active:scale-95"
+      >
+        一鍵清空暫存
+      </button>
 
       <!-- 錯誤提示 -->
       <div id="welcome-error" class="hidden mt-5 w-full rounded-xl bg-red-500/10 border border-red-500/30 text-red-300 text-sm p-3.5 text-left"></div>
@@ -328,10 +337,10 @@
       <!-- 設定面板（下拉展開） -->
       <div id="settings-panel" class="hidden border-t border-white/10 bg-[#12141a]/95 px-safe py-4">
         <div class="max-w-xl mx-auto space-y-4">
-          <!-- 顯示寬度調整 -->
+          <!-- 顯示寬度調整（最低 20%） -->
           <div>
             <div class="flex items-center justify-between text-xs text-gray-300 mb-2">
-              <span>閱讀寬度（適合螢幕比例）</span>
+              <span>閱讀寬度</span>
               <span id="width-label" class="font-medium text-sky-400">100%</span>
             </div>
             <div class="flex items-center gap-3">
@@ -378,9 +387,9 @@
           <div class="pt-1 border-t border-white/5">
             <div class="flex items-center justify-between text-xs text-gray-300 mb-2">
               <span>自動捲動速度</span>
-              <span id="speed-label" class="font-medium text-sky-400">中速 (50 px/s)</span>
+              <span id="speed-label" class="font-medium text-sky-400">中速 (60 px/s)</span>
             </div>
-            <input id="speed-slider" type="range" min="15" max="220" step="5" value="50" class="w-full" />
+            <input id="speed-slider" type="range" min="15" max="220" step="5" value="60" class="w-full" />
           </div>
 
           <!-- 切片資訊（除錯/透明度） -->
@@ -497,6 +506,7 @@
       recentSection: document.getElementById('recent-section'),
       recentList: document.getElementById('recent-list'),
       btnClearRecent: document.getElementById('btn-clear-recent'),
+      btnResetAll: document.getElementById('btn-reset-all'),
       readerScreen: document.getElementById('reader-screen'),
       topBar: document.getElementById('top-bar'),
       bottomBar: document.getElementById('bottom-bar'),
@@ -1303,6 +1313,40 @@
       await clearAllRecentPDFs();
       renderRecentList();
       showToast('已清除所有最近閱讀紀錄');
+    });
+
+    // 一鍵清空所有暫存與紀錄（釋放空間）
+    els.btnResetAll?.addEventListener('click', async () => {
+      if (!confirm('確定要清空所有暫存的 PDF 檔案、閱讀進度與設定嗎？\n（不會刪除您手機原本的檔案）')) {
+        return;
+      }
+
+      try {
+        stopAutoScroll();
+        cleanupReader();
+
+        Object.keys(localStorage).forEach((key) => {
+          if (key === STORAGE_KEY_SETTINGS || key.startsWith(STORAGE_KEY_PROGRESS_PREFIX)) {
+            localStorage.removeItem(key);
+          }
+        });
+
+        await new Promise((resolve) => {
+          const req = indexedDB.deleteDatabase(DB_NAME);
+          req.onsuccess = () => resolve();
+          req.onerror = () => resolve();
+          req.onblocked = () => resolve();
+        });
+
+        showToast('已清空所有暫存空間與紀錄');
+
+        setTimeout(() => {
+          location.reload();
+        }, 600);
+      } catch (err) {
+        console.error('清除失敗:', err);
+        showToast('清除過程發生錯誤，請重新整理網頁');
+      }
     });
 
     // 點擊畫面中央切換工具列
