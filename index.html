@@ -216,7 +216,7 @@
       </div>
 
       <h1 class="text-2xl sm:text-3xl font-bold tracking-tight text-white mb-2">
-        Webtoon PDF Reader
+        條漫 PDF 閱讀器
       </h1>
       <p class="text-sm sm:text-base text-gray-400 mb-8 max-w-md leading-relaxed">
         專為<span class="text-sky-400 font-medium">單頁超長條漫 PDF</span> 最佳化。<br />
@@ -278,7 +278,7 @@
         type="button"
         class="mt-6 w-full py-2.5 rounded-xl bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-red-400 text-xs font-medium transition active:scale-95"
       >
-        一鍵清空暫存
+        一鍵清空所有暫存與紀錄（釋放空間）
       </button>
 
       <!-- 錯誤提示 -->
@@ -337,15 +337,15 @@
       <!-- 設定面板（下拉展開） -->
       <div id="settings-panel" class="hidden border-t border-white/10 bg-[#12141a]/95 px-safe py-4">
         <div class="max-w-xl mx-auto space-y-4">
-          <!-- 顯示寬度調整（最低 20%） -->
+          <!-- 顯示寬度調整（最低 10%） -->
           <div>
             <div class="flex items-center justify-between text-xs text-gray-300 mb-2">
-              <span>閱讀寬度</span>
+              <span>閱讀寬度（適合螢幕比例）</span>
               <span id="width-label" class="font-medium text-sky-400">100%</span>
             </div>
             <div class="flex items-center gap-3">
-              <span class="text-xs text-gray-500">20%</span>
-              <input id="width-slider" type="range" min="20" max="100" step="5" value="100" class="flex-1" />
+              <span class="text-xs text-gray-500">10%</span>
+              <input id="width-slider" type="range" min="10" max="100" step="5" value="100" class="flex-1" />
               <span class="text-xs text-gray-500">100%</span>
             </div>
           </div>
@@ -1225,7 +1225,7 @@
           const maxScroll = document.documentElement.scrollHeight - window.innerHeight;
           if (window.scrollY >= maxScroll - 2) {
             stopAutoScroll();
-            showToast('已閱讀至底部');
+            showToast('已閱讀至底部', 1800);
             return;
           }
         }
@@ -1433,6 +1433,45 @@
       updateProgressUI();
       clearTimeout(state.saveProgressTimer);
       state.saveProgressTimer = setTimeout(saveReadingProgress, 350);
+    }, { passive: true });
+
+    // =========================================================================
+    // 滑到底還繼續滑動時，彈出「已閱讀至底部」提示
+    // =========================================================================
+    let endToastCooldown = 0;
+    let touchStartY = 0;
+
+    function isAtBottom() {
+      const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+      return maxScroll > 0 && window.scrollY >= maxScroll - 4;
+    }
+
+    function notifyEndOfPDF() {
+      if (!state.pdfDoc) return;
+      const now = Date.now();
+      if (now - endToastCooldown < 2500) return;
+      endToastCooldown = now;
+      showToast('已閱讀至底部', 1800);
+    }
+
+    window.addEventListener('wheel', (e) => {
+      if (e.deltaY > 10 && isAtBottom()) {
+        notifyEndOfPDF();
+      }
+    }, { passive: true });
+
+    window.addEventListener('touchstart', (e) => {
+      if (e.touches && e.touches.length === 1) {
+        touchStartY = e.touches[0].clientY;
+      }
+    }, { passive: true });
+
+    window.addEventListener('touchend', (e) => {
+      if (!isAtBottom() || !e.changedTouches || e.changedTouches.length !== 1) return;
+      const touchEndY = e.changedTouches[0].clientY;
+      if (touchStartY - touchEndY > 35) {
+        notifyEndOfPDF();
+      }
     }, { passive: true });
 
     // 離開頁面時儲存進度
